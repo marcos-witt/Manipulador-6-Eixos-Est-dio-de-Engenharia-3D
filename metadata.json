@@ -1,0 +1,6 @@
+{
+  "name": "Manipulador 6 Eixos — Estúdio de Engenharia 3D",
+  "description": "Simulação 3D interativa de um braço robótico industrial de 6 eixos em alumínio fundido A356 com cinemática direta e inversa, cálculo de torque em tempo real, estabilidade, vista explodida e modo raio X.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
