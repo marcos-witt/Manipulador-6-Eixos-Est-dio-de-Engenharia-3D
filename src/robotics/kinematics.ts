@@ -9,13 +9,13 @@
  *
  * Joint frames:
  *  - J1 (frame 0): origin (0, 0, 0), rotates around +Y
- *  - J2 (frame 1): origin (0, d1=0.80, 0) in J1, rotates around -Z (+q2 pitches +Y arm toward +X)
- *  - J3 (frame 2): origin (0, a2=1.10, 0) in J2, rotates around -Z (+q3 pitches +X forearm toward -Y)
- *  - J4 (frame 3): origin (a3=0.90, 0, wristOffsetZ=+0.142) in J3, rotates around -Z (wrist 1 pitch)
- *  - J5 (frame 4): origin (d5x=+0.14, d5y=-0.12, 0) in J4, rotates around +Y (wrist 2 yaw)
+ *  - J2 (frame 1): origin (0, d1=0.8705, 0) in J1, rotates around -Z (+q2 pitches +Y arm toward +X)
+ *  - J3 (frame 2): origin (0, a2=1.00, 0) in J2, rotates around -Z (+q3 pitches +X forearm toward -Y)
+ *  - J4 (frame 3): origin (a3=1.00, 0, wristOffsetZ=+0.1605) in J3, rotates around -Z (wrist 1 pitch, ±90°)
+ *  - J5 (frame 4): origin (d5x=+0.1205, d5y=-0.1205, d5z=-0.1605) in J4, rotates around +Y (wrist 2 yaw, world Z=0)
  *  - J6 (frame 5): origin (0, 0, 0) in J5, rotates around +X (flange roll)
- *  - Flange: (d6=0.16, 0, 0) in J6
- *  - Cube center: (d6 + cubeSize/2 = 0.36, 0, 0) in J6 (max horizontal reach = 2.50 m)
+ *  - Flange: (d6=0.1445, 0, 0) in J6
+ *  - Screen center: (d6 + screenThickness/2 = 0.1485, 0, 0) in J6 (5.005 × 3.50 × 0.008 m IMAX 70mm 1.43:1)
  */
 
 import {
@@ -59,7 +59,7 @@ export interface FKResult {
   frames: Mat4[];
   /** World transform of the flange face */
   flange: Mat4;
-  /** World transform of the 40 cm cube center */
+  /** World transform of the 5.005 × 3.50 m IMAX 70mm screen center */
   cube: Mat4;
   /** World positions of key kinematic points */
   positions: {
@@ -145,10 +145,6 @@ export function degToRad6(deg: JointAnglesDeg): JointAnglesRad {
   return [deg[0] * DEG, deg[1] * DEG, deg[2] * DEG, deg[3] * DEG, deg[4] * DEG, deg[5] * DEG];
 }
 
-export function radToDeg6(rad: JointAnglesRad): JointAnglesDeg {
-  return [rad[0] * RAD, rad[1] * RAD, rad[2] * RAD, rad[3] * RAD, rad[4] * RAD, rad[5] * RAD];
-}
-
 export function clampJointAnglesDeg(deg: JointAnglesDeg): JointAnglesDeg {
   return [
     clamp(deg[0], JOINT_SPECS[0].minDeg, JOINT_SPECS[0].maxDeg),
@@ -158,10 +154,6 @@ export function clampJointAnglesDeg(deg: JointAnglesDeg): JointAnglesDeg {
     clamp(deg[4], JOINT_SPECS[4].minDeg, JOINT_SPECS[4].maxDeg),
     clamp(deg[5], JOINT_SPECS[5].minDeg, JOINT_SPECS[5].maxDeg),
   ];
-}
-
-function mat4Identity(): Mat4 {
-  return [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
 }
 
 function mat4Mul(a: Mat4, b: Mat4): Mat4 {
@@ -283,22 +275,23 @@ export function computeFK(
   const d1 = dims.shoulderHeight;
   const a2 = GEOMETRY_SPECS.upperArmLength;
   const a3 = GEOMETRY_SPECS.forearmLength;
-  const wristOffsetZ = GEOMETRY_SPECS.wristOffsetZ;
+  const wristOffsetZ = dims.wristOffsetZ;
   const d5x = GEOMETRY_SPECS.wristJ4ToJ5X;
-  const d5y = GEOMETRY_SPECS.wristJ4ToJ5Y;
+  const d5y = dims.wristJ4ToJ5Y;
+  const d5z = dims.j4StepZ;
   const d6 = dims.wristToFlange;
-  const halfCube = GEOMETRY_SPECS.cubeSize * 0.5;
+  const halfThick = dims.screenThickness * 0.5;
 
   // True CMES / UR 2-1-3 kinematic chain: J1(+Y), J2(-Z), J3(-Z), J4(-Z), J5(+Y), J6(+X)
   const t1 = mat4RotY(q1);
   const t2 = mat4Mul(t1, mat4Mul(mat4Trans(0, d1, 0), mat4RotZ(-q2)));
   const t3 = mat4Mul(t2, mat4Mul(mat4Trans(0, a2, 0), mat4RotZ(-q3)));
   const t4 = mat4Mul(t3, mat4Mul(mat4Trans(a3, 0, wristOffsetZ), mat4RotZ(-q4)));
-  const t5 = mat4Mul(t4, mat4Mul(mat4Trans(d5x, d5y, 0), mat4RotY(q5)));
+  const t5 = mat4Mul(t4, mat4Mul(mat4Trans(d5x, d5y, d5z), mat4RotY(q5)));
   const t6 = mat4Mul(t5, mat4RotX(q6));
 
   const flange = mat4Mul(t6, mat4Trans(d6, 0, 0));
-  const cube = mat4Mul(flange, mat4Trans(halfCube, 0, 0));
+  const cube = mat4Mul(flange, mat4Trans(halfThick, 0, dims.screenOffsetZ));
 
   const frames: Mat4[] = [t1, t2, t3, t4, t5, t6];
   const jointAxes: Vec3[] = [
@@ -412,7 +405,7 @@ function computeAnalyticalSeeds(
   const a2 = GEOMETRY_SPECS.upperArmLength;
   const a3 = GEOMETRY_SPECS.forearmLength;
   const tcpOffset =
-    GEOMETRY_SPECS.wristJ4ToJ5X + dims.wristToFlange + GEOMETRY_SPECS.cubeSize * 0.5;
+    GEOMETRY_SPECS.wristJ4ToJ5X + dims.wristToFlange + GEOMETRY_SPECS.screenThickness * 0.5;
   const wristCenter: Vec3 = {
     x: targetCubePos.x - targetCubeRot[0] * tcpOffset,
     y: targetCubePos.y - targetCubeRot[3] * tcpOffset,
@@ -675,14 +668,24 @@ function closestDistSegmentToSegment(p1: Vec3, p2: Vec3, p3: Vec3, p4: Vec3): nu
   return vecDist(c1, c2);
 }
 
-/** Minimum Y among all 8 corners of the rotated 40 cm payload cube */
-export function getCubeMinY(cubeTransform: Mat4): number {
-  const h = GEOMETRY_SPECS.cubeSize * 0.5;
+/** Minimum Y among all 8 corners of the rotated IMAX screen */
+export function getCubeMinY(
+  screenTransform: Mat4,
+  config: RobotDesignConfig = DEFAULT_DESIGN_CONFIG,
+): number {
+  const dims = getResolvedDimensions(config);
+  const hx = dims.screenThickness * 0.5;
+  const hy = dims.screenHeight * 0.5;
+  const hz = dims.screenWidth * 0.5;
   let minY = Infinity;
-  for (const sx of [-h, h]) {
-    for (const sy of [-h, h]) {
-      for (const sz of [-h, h]) {
-        const y = cubeTransform[1] * sx + cubeTransform[5] * sy + cubeTransform[9] * sz + cubeTransform[13];
+  for (const sx of [-hx, hx]) {
+    for (const sy of [-hy, hy]) {
+      for (const sz of [-hz, hz]) {
+        const y =
+          screenTransform[1] * sx +
+          screenTransform[5] * sy +
+          screenTransform[9] * sz +
+          screenTransform[13];
         if (y < minY) minY = y;
       }
     }
@@ -698,24 +701,24 @@ export function checkCollisions(
   const dims = getResolvedDimensions(config);
   const fk = fkInput ?? computeFK(anglesDeg, config);
   const { j3, wrist, flange, cubeCenter } = fk.positions;
-  const floorSafeY = 0.005;
-  const zOff = GEOMETRY_SPECS.armOffsetZ;
+  const floorSafeY = -0.002;
+  const zOff = dims.armOffsetZ;
 
   const armBaseWorld = mat4TransformPoint(fk.frames[1], [0, 0, zOff]);
   const armTopWorld = mat4TransformPoint(fk.frames[1], [0, GEOMETRY_SPECS.upperArmLength, zOff]);
 
-  const cubeMinY = getCubeMinY(fk.cube);
-  const wristMinY = wrist.y - GEOMETRY_SPECS.wristRadius;
-  const elbowMinY = j3.y - GEOMETRY_SPECS.elbowDrumRadius;
-  const flangeMinY = flange.y - GEOMETRY_SPECS.flangeRadius;
+  const cubeMinY = getCubeMinY(fk.cube, config);
+  const wristMinY = wrist.y - dims.wristDrumRadius;
+  const elbowMinY = j3.y - dims.elbowDrumRadius;
+  const flangeMinY = flange.y - dims.flangeRadius;
 
   const minFloorClearanceM = Math.min(cubeMinY, wristMinY, elbowMinY, flangeMinY);
   const floorCollision = minFloorClearanceM < floorSafeY;
 
-  const baseP1: Vec3 = { x: 0, y: GEOMETRY_SPECS.baseThickness, z: 0 };
+  const baseP1: Vec3 = { x: 0, y: dims.baseThickness, z: 0 };
   const baseP2: Vec3 = { x: 0, y: Math.max(baseP1.y + 0.05, dims.shoulderHeight - 0.08), z: 0 };
-  const foreStart = mat4TransformPoint(fk.frames[2], [0, 0, GEOMETRY_SPECS.forearmOffsetZ]);
-  const foreEnd = mat4TransformPoint(fk.frames[2], [GEOMETRY_SPECS.forearmLength, 0, GEOMETRY_SPECS.forearmOffsetZ]);
+  const foreStart = mat4TransformPoint(fk.frames[2], [0, 0, dims.forearmOffsetZ]);
+  const foreEnd = mat4TransformPoint(fk.frames[2], [GEOMETRY_SPECS.forearmLength, 0, dims.forearmOffsetZ]);
   const forearmToBase = closestDistSegmentToSegment(foreStart, foreEnd, baseP1, baseP2);
   const cubeToBase = closestDistSegmentToSegment(
     baseP1,
@@ -730,7 +733,7 @@ export function checkCollisions(
 
   if (floorCollision) {
     if (cubeMinY < floorSafeY) {
-      description = 'Cubo próximo ou abaixo do piso (y = 0)';
+      description = 'Tela próxima ou abaixo do piso (y = 0)';
     } else if (wristMinY < floorSafeY) {
       description = 'Punho próximo ao piso (y = 0)';
     } else {
@@ -738,16 +741,16 @@ export function checkCollisions(
     }
   }
 
-  // Min center distance: square column half-depth 0.100 + forearm drum R=0.060 = 0.160 m (+20 mm margin)
-  if (forearmToBase < 0.18) {
+  // Min center distance: tapered column max half-depth 0.120 + forearm drum R=0.060 (+20 mm margin)
+  if (forearmToBase < 0.2) {
     selfCollision = true;
     description = 'Autocolisão: antebraço com a base/coluna';
-  } else if (cubeToBase < 0.285 && cubeCenter.y < dims.shoulderHeight + 0.12) {
+  } else if (cubeToBase < 0.22 && cubeCenter.y < dims.shoulderHeight + 0.12) {
     selfCollision = true;
-    description = 'Autocolisão: cubo com a base/coluna';
-  } else if (cubeToUpperArm < 0.255 && Math.abs(anglesDeg[2]) > 120) {
+    description = 'Autocolisão: tela com a base/coluna';
+  } else if (cubeToUpperArm < 0.16 && Math.abs(anglesDeg[2]) > 120) {
     selfCollision = true;
-    description = 'Autocolisão: cubo com o braço superior';
+    description = 'Autocolisão: tela com o braço superior';
   } else if (Math.abs(anglesDeg[1]) > 45 && Math.abs(anglesDeg[2]) < 15 && j3.y < 0.22) {
     selfCollision = true;
     description = 'Limite geométrico inferior atingido';
@@ -766,10 +769,11 @@ export function checkCollisions(
 
 const CATALOG_CACHE = new Map<string, LinkMassItem[]>();
 function getLinkCatalog(config: RobotDesignConfig): LinkMassItem[] {
-  const key = `${config.baseVariant}-${config.wristVariant}`;
+  const dims = getResolvedDimensions(config);
+  const key = dims.baseVariant;
   let hit = CATALOG_CACHE.get(key);
   if (!hit) {
-    hit = buildLinkMassCatalog(GEOMETRY_SPECS.cubeMass, config);
+    hit = buildLinkMassCatalog(dims.screenMassKg, config);
     CATALOG_CACHE.set(key, hit);
   }
   return hit;
@@ -786,6 +790,7 @@ export function computeJointDynamicsAndStability(
   joints: JointDynamicsState[];
   stability: StabilityState;
 } {
+  const dims = getResolvedDimensions(config);
   const catalog = catalogArg ?? getLinkCatalog(config);
   const fk = fkInput ?? computeFK(anglesDeg, config);
   const gVec: Vec3 = { x: 0, y: -GRAVITY, z: 0 };
@@ -804,7 +809,7 @@ export function computeJointDynamicsAndStability(
         ? { x: item.localCom[0], y: item.localCom[1], z: item.localCom[2] }
         : mat4TransformPoint(fk.frames[item.frameIndex], item.localCom);
     totalMassKg += item.massKg;
-    if (item.id === 'payload-cube') payloadMassKg += item.massKg;
+    if (item.id === 'payload-screen') payloadMassKg += item.massKg;
     else robotMassKg += item.massKg;
     comX += pos.x * item.massKg;
     comY += pos.y * item.massKg;
@@ -840,11 +845,27 @@ export function computeJointDynamicsAndStability(
       const moment = vecCross(r, supportForce);
       gravityTorque += vecDot(z_i, moment);
 
-      // Parallel-axis distance squared from joint axis z_i
+      // Exact parallel-axis theorem: I = z^T (R I_cm R^T) z + m * d^2 for the 5.005 × 3.50 × 0.008 m screen
       const rDotZ = vecDot(r, z_i);
       const rSq = vecDot(r, r);
-      const perpDistSq = Math.max(0.002, rSq - rDotZ * rDotZ);
-      effectiveInertia += item.massKg * perpDistSq;
+      if (item.id === 'payload-screen') {
+        const lx = dims.screenThickness;
+        const ly = dims.screenHeight;
+        const lz = dims.screenWidth;
+        const f5 = fk.frames[5];
+        const cx = z_i.x * f5[0] + z_i.y * f5[1] + z_i.z * f5[2];
+        const cy = z_i.x * f5[4] + z_i.y * f5[5] + z_i.z * f5[6];
+        const cz = z_i.x * f5[8] + z_i.y * f5[9] + z_i.z * f5[10];
+        const ixx = (item.massKg * (ly * ly + lz * lz)) / 12;
+        const iyy = (item.massKg * (lx * lx + lz * lz)) / 12;
+        const izz = (item.massKg * (lx * lx + ly * ly)) / 12;
+        const iScreenCm = ixx * cx * cx + iyy * cy * cy + izz * cz * cz;
+        const perpDistSq = Math.max(0, rSq - rDotZ * rDotZ);
+        effectiveInertia += iScreenCm + item.massKg * perpDistSq;
+      } else {
+        const perpDistSq = Math.max(0.002, rSq - rDotZ * rDotZ);
+        effectiveInertia += item.massKg * perpDistSq;
+      }
     }
 
     // Dynamic torque from angular acceleration + mild Coriolis/viscous contribution
@@ -872,30 +893,33 @@ export function computeJointDynamicsAndStability(
     });
   }
 
-  // Overturning stability about the circular base perimeter (radius = GEOMETRY_SPECS.baseRadius)
+  // Overturning stability about the circular Ø340 mm base perimeter
   const horizontalOffset = Math.hypot(systemCom.x, systemCom.z);
   const tippingMomentStatic = totalMassKg * GRAVITY * horizontalOffset;
-  const dynamicOverturn = Math.abs(joints[1].dynamicTorqueNm) * 0.65 + Math.abs(joints[0].dynamicTorqueNm) * 0.2;
+  // Only pitch acceleration (J2) drives horizontal overturning; vertical yaw (J1) creates torsional shear only
+  const dynamicOverturn = Math.abs(joints[1].dynamicTorqueNm) * 0.65;
   const tippingMomentNm = tippingMomentStatic + dynamicOverturn;
 
-  const restoringMomentFreeNm = totalMassKg * GRAVITY * GEOMETRY_SPECS.baseRadius;
+  const effectiveBaseR = dims.baseRadius;
+  const restoringMomentFreeNm = totalMassKg * GRAVITY * effectiveBaseR;
   const freeBaseSafetyFactor =
     tippingMomentNm > 1e-3 ? restoringMomentFreeNm / tippingMomentNm : 99.9;
 
-  // Anchored base with 8× M16 grade 10.9 hidden anchor bolts on GEOMETRY_SPECS.anchorRadius:
+  // Anchored base with 8× M16 grade 10.9 bolts on dims.anchorRadius:
   const nBolts = GEOMETRY_SPECS.anchorCount;
-  const rBolt = GEOMETRY_SPECS.anchorRadius;
+  const rBolt = dims.anchorRadius;
   let sumTensionLeverSq = 0;
   for (let b = 0; b < nBolts; b++) {
-    const theta = (b / nBolts) * Math.PI * 2;
+    // 22.5° offset places all 8 M16 bolts clear outside the base column corners
+    const theta = ((b + 0.5) / nBolts) * Math.PI * 2;
     const xBolt = rBolt * Math.cos(theta);
     if (xBolt < -1e-4) {
-      const d = GEOMETRY_SPECS.baseRadius - xBolt;
+      const d = effectiveBaseR - xBolt;
       sumTensionLeverSq += d * d;
     }
   }
   const excessMoment = Math.max(0, tippingMomentNm - restoringMomentFreeNm);
-  const maxBoltDistance = GEOMETRY_SPECS.baseRadius + rBolt;
+  const maxBoltDistance = effectiveBaseR + rBolt;
   const maxBoltTensionN = (excessMoment * maxBoltDistance) / sumTensionLeverSq;
   const boltMomentCapacity =
     GEOMETRY_SPECS.anchorDesignPulloutN * (sumTensionLeverSq / maxBoltDistance);
@@ -992,7 +1016,7 @@ export function stepJointMotion(
     if ((err > 0 && newPos >= target) || (err < 0 && newPos <= target)) {
       nextCurrent[i] = target;
       nextVel[i] = 0;
-      nextAccel[i] = (0 - v) / safeDt;
+      nextAccel[i] = clamp((0 - v) / safeDt, -aMax, aMax);
     } else {
       nextCurrent[i] = clamp(newPos, spec.minDeg, spec.maxDeg);
       nextVel[i] = newV;

@@ -4,6 +4,7 @@ import {
   DEG,
   GEOMETRY_SPECS,
   getResolvedDimensions,
+  PRESET_POSES,
   type JointAnglesDeg,
   type RobotDesignConfig,
 } from './specs';
@@ -23,17 +24,104 @@ export interface RobotAssembly {
 }
 
 /**
+ * Project uniform physical meter-scale UVs onto every triangle based on its dominant normal
+ * axis, preserving smooth vertex normals. Eliminates missing UVs on custom links and mismatched
+ * stretching between CylinderGeometry, ExtrudeGeometry, and tapered square arms.
+ */
+function applyUniformWorldUVs(
+  source: THREE.BufferGeometry,
+  tileSizeMeters = 0.22,
+): THREE.BufferGeometry {
+  if (!source.getAttribute('normal')) {
+    source.computeVertexNormals();
+  }
+  const geo = source.index ? source.toNonIndexed() : source;
+  if (geo !== source) {
+    source.dispose();
+  }
+  const pos = geo.getAttribute('position') as THREE.BufferAttribute;
+  const uvs = new Float32Array(pos.count * 2);
+  const p0 = new THREE.Vector3();
+  const p1 = new THREE.Vector3();
+  const p2 = new THREE.Vector3();
+  const e1 = new THREE.Vector3();
+  const e2 = new THREE.Vector3();
+  const n = new THREE.Vector3();
+
+  for (let i = 0; i < pos.count; i += 3) {
+    p0.fromBufferAttribute(pos, i);
+    p1.fromBufferAttribute(pos, i + 1);
+    p2.fromBufferAttribute(pos, i + 2);
+    e1.subVectors(p1, p0);
+    e2.subVectors(p2, p0);
+    n.crossVectors(e1, e2);
+
+    const ax = Math.abs(n.x);
+    const ay = Math.abs(n.y);
+    const az = Math.abs(n.z);
+
+    for (let k = 0; k < 3; k++) {
+      const idx = i + k;
+      const x = pos.getX(idx);
+      const y = pos.getY(idx);
+      const z = pos.getZ(idx);
+      if (ax >= ay && ax >= az) {
+        uvs[idx * 2] = z / tileSizeMeters;
+        uvs[idx * 2 + 1] = y / tileSizeMeters;
+      } else if (ay >= az) {
+        uvs[idx * 2] = x / tileSizeMeters;
+        uvs[idx * 2 + 1] = z / tileSizeMeters;
+      } else {
+        uvs[idx * 2] = x / tileSizeMeters;
+        uvs[idx * 2 + 1] = y / tileSizeMeters;
+      }
+    }
+  }
+  geo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+  return geo;
+}
+
+/**
  * Tapered 1:1 square link along +Y with cylindrical ends and straight 90° flat mating pads
  * at both joints (pad1 at y=0..pad1, pad2 at y=length-pad2..length) so mating arms sit 100%
  * parallel at 90° without inclined ramp contact.
  */
+function stripHiddenCaps(
+  source: THREE.BufferGeometry,
+  dropPositiveY: boolean,
+  dropNegativeY: boolean,
+): THREE.BufferGeometry {
+  if (!dropPositiveY && !dropNegativeY) return source;
+  const geo = source.index ? source.toNonIndexed() : source;
+  if (geo !== source) source.dispose();
+  const pos = geo.getAttribute('position') as THREE.BufferAttribute;
+  const nrm = geo.getAttribute('normal') as THREE.BufferAttribute;
+  const keptPos: number[] = [];
+  const keptNrm: number[] = [];
+  for (let i = 0; i < pos.count; i += 3) {
+    const ny = (nrm.getY(i) + nrm.getY(i + 1) + nrm.getY(i + 2)) / 3;
+    if (dropPositiveY && ny > 0.99) continue;
+    if (dropNegativeY && ny < -0.99) continue;
+    for (let k = 0; k < 3; k++) {
+      const idx = i + k;
+      keptPos.push(pos.getX(idx), pos.getY(idx), pos.getZ(idx));
+      keptNrm.push(nrm.getX(idx), nrm.getY(idx), nrm.getZ(idx));
+    }
+  }
+  const out = new THREE.BufferGeometry();
+  out.setAttribute('position', new THREE.Float32BufferAttribute(keptPos, 3));
+  out.setAttribute('normal', new THREE.Float32BufferAttribute(keptNrm, 3));
+  geo.dispose();
+  return out;
+}
+
 function createSquareTaperedLinkGeometry(
   r1: number,
   r2: number,
   length: number,
   pad1: number,
   pad2: number,
-  curveSegments = 56,
+  curveSegments = 28,
 ): THREE.BufferGeometry {
   const y1 = Math.min(pad1, length * 0.42);
   const y2 = Math.max(y1 + 0.02, length - Math.min(pad2, length * 0.42));
@@ -131,7 +219,7 @@ function createSquareTaperedLinkGeometry(
   geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
   geo.setIndex(indices);
   geo.computeVertexNormals();
-  return geo;
+  return applyUniformWorldUVs(geo);
 }
 
 /**
@@ -143,8 +231,8 @@ function createOneEndStadiumGeometry(
   r: number,
   length: number,
   depth: number,
-  curveSegments = 48,
-): THREE.ExtrudeGeometry {
+  curveSegments = 24,
+): THREE.BufferGeometry {
   const shape = new THREE.Shape();
   shape.absarc(0, 0, r, Math.PI * 0.5, Math.PI * 1.5, false);
   shape.lineTo(length, -r);
@@ -158,14 +246,97 @@ function createOneEndStadiumGeometry(
   });
   geo.translate(0, 0, -depth * 0.5);
   geo.computeVertexNormals();
-  return geo;
+  return applyUniformWorldUVs(geo);
+}
+
+/**
+ * Tapered 1:1 square vertical base column along +Y:
+ *  - Flat square bottom (2*rBot × 2*rBot) at y = 0 seated flush on the J1 drum (corners tangent to Ø340 mm)
+ *  - Linear 1:1 taper from y = 0 to y = height - padTop (exact tangent to J2 cylinder outer radius)
+ *  - Straight flat square pad (2*rTop × 2*rTop) from y = height - padTop to y = height
+ *  - Semicircle cap centered at (0, height, 0) with radius rTop (Ø200 mm)
+ */
+function createTaperedBaseColumnGeometry(
+  rBot: number,
+  rTop: number,
+  height: number,
+  padTop: number,
+  curveSegments = 28,
+): THREE.BufferGeometry {
+  const yTaperEnd = Math.max(0.04, height - padTop);
+  const positions: number[] = [];
+  const indices: number[] = [];
+
+  const pushQuad = (
+    p0: [number, number, number],
+    p1: [number, number, number],
+    p2: [number, number, number],
+    p3: [number, number, number],
+  ) => {
+    const base = positions.length / 3;
+    positions.push(...p0, ...p1, ...p2, ...p3);
+    indices.push(base, base + 1, base + 2, base, base + 2, base + 3);
+  };
+
+  // Bottom flat square face omitted — seated 100% flush and invisible on J1 drum
+
+  // Tapered section [0..yTaperEnd] (rBot->rTop) + straight J2 pad [yTaperEnd..height] (rTop->rTop)
+  const segments: Array<[number, number, number, number]> = [
+    [0, rBot, yTaperEnd, rTop],
+    [yTaperEnd, rTop, height, rTop],
+  ];
+  for (const [ya, sa, yb, sb] of segments) {
+    // +Z face
+    pushQuad([-sa, ya, sa], [sa, ya, sa], [sb, yb, sb], [-sb, yb, sb]);
+    // -Z face
+    pushQuad([sa, ya, -sa], [-sa, ya, -sa], [-sb, yb, -sb], [sb, yb, -sb]);
+    // +X face
+    pushQuad([sa, ya, sa], [sa, ya, -sa], [sb, yb, -sb], [sb, yb, sb]);
+    // -X face
+    pushQuad([-sa, ya, -sa], [-sa, ya, sa], [-sb, yb, sb], [-sb, yb, -sb]);
+  }
+
+  // Top semicircle cap (center at (0, height), radius rTop, depth z ∈ [-rTop, +rTop])
+  const rimStart = positions.length / 3;
+  for (let k = 0; k <= curveSegments; k++) {
+    const a = (k / curveSegments) * Math.PI;
+    const px = Math.cos(a) * rTop;
+    const py = height + Math.sin(a) * rTop;
+    positions.push(px, py, rTop, px, py, -rTop);
+  }
+  for (let k = 0; k < curveSegments; k++) {
+    const i = rimStart + k * 2;
+    indices.push(i, i + 1, i + 3, i, i + 3, i + 2);
+  }
+  const frontCenter = positions.length / 3;
+  positions.push(0, height, rTop);
+  const backCenter = positions.length / 3;
+  positions.push(0, height, -rTop);
+  const capStart = positions.length / 3;
+  for (let k = 0; k <= curveSegments; k++) {
+    const a = (k / curveSegments) * Math.PI;
+    const px = Math.cos(a) * rTop;
+    const py = height + Math.sin(a) * rTop;
+    positions.push(px, py, rTop, px, py, -rTop);
+  }
+  for (let k = 0; k < curveSegments; k++) {
+    const i = capStart + k * 2;
+    indices.push(frontCenter, i, i + 2);
+    indices.push(backCenter, i + 3, i + 1);
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+  return applyUniformWorldUVs(geo);
 }
 
 /** Build a clean RGB engineering coordinate triad helper */
 function buildAxisTriad(
   length: number,
   geometriesOut: THREE.BufferGeometry[],
-  materialsOut: THREE.Material[],
+  sharedMats: [THREE.Material, THREE.Material, THREE.Material],
 ): THREE.Group {
   const g = new THREE.Group();
   const r = Math.max(0.004, length * 0.024);
@@ -178,19 +349,17 @@ function buildAxisTriad(
   geometriesOut.push(cylGeo, coneGeo);
 
   const specs = [
-    { color: 0xd93025, rot: [0, 0, -Math.PI / 2] as const }, // X
-    { color: 0x188038, rot: [0, 0, 0] as const }, // Y
-    { color: 0x1a73e8, rot: [Math.PI / 2, 0, 0] as const }, // Z
+    { mat: sharedMats[0], rot: [0, 0, -Math.PI / 2] as const }, // X
+    { mat: sharedMats[1], rot: [0, 0, 0] as const }, // Y
+    { mat: sharedMats[2], rot: [Math.PI / 2, 0, 0] as const }, // Z
   ];
 
   for (const s of specs) {
-    const mat = new THREE.MeshBasicMaterial({ color: s.color, depthTest: true });
-    materialsOut.push(mat);
     const pivot = new THREE.Group();
     pivot.rotation.set(s.rot[0], s.rot[1], s.rot[2]);
-    const shaft = new THREE.Mesh(cylGeo, mat);
+    const shaft = new THREE.Mesh(cylGeo, s.mat);
     shaft.position.y = shaftL * 0.5;
-    const head = new THREE.Mesh(coneGeo, mat);
+    const head = new THREE.Mesh(coneGeo, s.mat);
     head.position.y = shaftL + headL * 0.5;
     pivot.add(shaft, head);
     g.add(pivot);
@@ -268,10 +437,10 @@ function populateWorkspaceEnvelope(
 }
 
 /**
- * Unified Minimalist 2-1-3 Manipulator (Cylindrical Joints + Flat-Sided Stadium Bars):
- *  - Base A (80 cm) / Base B (42 cm): slim floor ring + rotating Ø210 mm J1 drum + flat-sided 210×160 mm vertical stadium link up to J2
- *  - J2→J3 upper arm & J3→J4 forearm & J4→J5 bridge: flat-sided stadium bars
- *  - Wrist A (flat-sided 116×116 mm bar + thin 14 mm steel disc) / Wrist B (direct flush 14 mm steel disc into J5 drum)
+ * Unified Minimalist 2-1-3 Manipulator (Cylindrical Joints + 1:1 Square Links):
+ *  - Base A (87.05 cm) / Base B (42 cm): dual Ø340×44 mm cylinders (2:1 scale of wrist) + tapered 240→200 mm vertical square column
+ *  - J2→J3 upper arm (200→160, 1.00 m) & J3→J4 forearm (160→120, 1.00 m) & J4→J5 bridge (120×120): sharp 90° edges, tangent tapers
+ *  - Wrist: 120×120 mm stadium block ending in dual Ø170×22 mm anodized aluminum cylinders (0.50 mm gap, H/D = 12.94%)
  */
 export function buildIndustrialRobot(
   mats: RobotMaterialLibrary,
@@ -289,37 +458,51 @@ export function buildIndustrialRobot(
   };
 
   const dims = getResolvedDimensions(config);
-  const rBase = GEOMETRY_SPECS.baseRadius; // 0.180 m (Ø360 mm)
-  const hBase = GEOMETRY_SPECS.baseThickness; // 0.022 m
-  const rJ1 = GEOMETRY_SPECS.j1DrumRadius; // 0.1415 m (Ø283.0 mm — tangent to the 4 corners of 200×200 mm square column)
-  const j1DrumH = GEOMETRY_SPECS.j1DrumHeight; // 0.086 m
-  const padMargin = GEOMETRY_SPECS.jointPadMargin; // 0.015 m flat 90° pad past cylinder radius
+  const rBase = dims.baseRadius;
+  const hBase = dims.baseThickness;
+  const rJ1 = dims.j1DrumRadius;
+  const j1DrumH = dims.j1DrumHeight;
+  const rColBot = dims.columnBaseRadius;
+  const padMargin = GEOMETRY_SPECS.jointPadMargin;
 
-  const rJ2 = GEOMETRY_SPECS.shoulderDrumRadius; // 0.100 m (Ø200 mm)
-  const rJ3 = GEOMETRY_SPECS.elbowDrumRadius; // 0.080 m (Ø160 mm)
-  const rJ5 = GEOMETRY_SPECS.wristDrumRadius; // 0.060 m (Ø120 mm)
-  const rFlange = GEOMETRY_SPECS.flangeRadius; // 0.050 m (Ø100 mm)
+  const rJ2 = dims.shoulderDrumRadius;
+  const rJ3 = dims.elbowDrumRadius;
+  const rJ5 = dims.wristDrumRadius;
+  const rFlange = dims.flangeRadius;
 
-  const colDrumW = GEOMETRY_SPECS.columnDrumWidth; // 0.200 m (200×200 mm 1:1 square)
-  const foreDrumW = GEOMETRY_SPECS.forearmDrumWidth; // 0.120 m (120×120 mm 1:1 square)
-  const wristDrumW = GEOMETRY_SPECS.wristDrumWidth; // 0.120 m (Ø120×120 mm)
+  const foreDrumW = dims.forearmDrumWidth;
+  const wristDrumW = dims.wristDrumWidth;
 
-  const gap = GEOMETRY_SPECS.jointSeamGap; // 0.004 m
-  const armOffsetZ = GEOMETRY_SPECS.armOffsetZ; // +0.204 m
-  const forearmOffsetZ = GEOMETRY_SPECS.forearmOffsetZ; // +0.040 m
-  const wristOffsetZ = GEOMETRY_SPECS.wristOffsetZ; // +0.164 m
-  const d5x = GEOMETRY_SPECS.wristJ4ToJ5X; // +0.14 m
-  const d5y = GEOMETRY_SPECS.wristJ4ToJ5Y; // -0.12 m
+  const gap = GEOMETRY_SPECS.jointSeamGap; // exact 0.50 mm
+  const armOffsetZ = dims.armOffsetZ;
+  const forearmOffsetZ = dims.forearmOffsetZ;
+  const wristOffsetZ = dims.wristOffsetZ;
+  const d5x = dims.wristJ4ToJ5X;
+  const d5y = dims.wristJ4ToJ5Y;
+  const d5z = dims.j4StepZ;
+
+  const sharedAxisMats: [THREE.Material, THREE.Material, THREE.Material] = [
+    new THREE.MeshBasicMaterial({ color: 0xd93025, depthTest: true }),
+    new THREE.MeshBasicMaterial({ color: 0x188038, depthTest: true }),
+    new THREE.MeshBasicMaterial({ color: 0x1a73e8, depthTest: true }),
+  ];
+  extraMaterialsOut.push(...sharedAxisMats);
 
   const addCyl = (
     parent: THREE.Object3D,
     r: number,
     len: number,
     mat: THREE.Material,
-    segs = 64,
+    segs = 40,
     cast = true,
+    dropPosYCap = false,
+    dropNegYCap = false,
   ): THREE.Mesh => {
-    const geo = trackGeo(new THREE.CylinderGeometry(r, r, len, segs));
+    const baseGeo = new THREE.CylinderGeometry(r, r, len, segs);
+    const trimmedGeo = stripHiddenCaps(baseGeo, dropPosYCap, dropNegYCap);
+    const geo = trackGeo(
+      mat === mats.shellAluminum ? applyUniformWorldUVs(trimmedGeo) : trimmedGeo,
+    );
     const mesh = new THREE.Mesh(geo, mat);
     mesh.castShadow = cast;
     mesh.receiveShadow = true;
@@ -328,57 +511,53 @@ export function buildIndustrialRobot(
   };
 
   // =========================================================================
-  // FIXED BASE — Crisp 90° floor ring Ø360 × 22 mm (zero bevel)
+  // FIXED BASE — Clean Ø340 × 44 mm (concealed Ø560 / PCD Ø480 sub-plate)
   // =========================================================================
   const baseGroup = new THREE.Group();
   baseGroup.name = 'base-fixed';
   root.add(baseGroup);
 
-  const baseDisc = addCyl(baseGroup, rBase, hBase, mats.shellAluminum, 96);
+  const baseDisc = addCyl(baseGroup, rBase, hBase, mats.shellAluminum, 64, true, false, true);
   baseDisc.position.y = hBase * 0.5;
 
-  const j1Seam = addCyl(baseGroup, rJ1 - 0.003, gap, mats.seamDark, 96, false);
-  j1Seam.position.y = hBase + gap * 0.5;
-
   // =========================================================================
-  // J1 GROUP — Ø283×86 mm J1 drum touching the 4 tips of 200×200 mm square column
+  // J1 GROUP — Rotating J1 drum + tapered square column
   // =========================================================================
   const j1Group = new THREE.Group();
   j1Group.name = 'joint-j1';
   root.add(j1Group);
 
-  const j1Axis = buildAxisTriad(0.45, geometriesOut, extraMaterialsOut);
+  const j1Axis = buildAxisTriad(0.45, geometriesOut, sharedAxisMats);
   j1Axis.position.set(0, 0.02, 0);
   j1Group.add(j1Axis);
 
-  const j1Drum = addCyl(j1Group, rJ1, j1DrumH, mats.shellAluminum, 128);
+  const j1Drum = addCyl(j1Group, rJ1, j1DrumH, mats.shellAluminum, 64);
   j1Drum.position.y = hBase + gap + j1DrumH * 0.5;
 
-  // 1:1 perfect square vertical column (200×200 mm, sharp 90° corners) seated flush on Ø283 drum
   const colGeo = trackGeo(
-    createOneEndStadiumGeometry(rJ2, Math.max(0.05, dims.columnHeight), colDrumW, 56),
+    createTaperedBaseColumnGeometry(
+      rColBot,
+      rJ2,
+      Math.max(0.08, dims.columnHeight),
+      rJ2 + padMargin,
+      28,
+    ),
   );
   const j1Column = new THREE.Mesh(colGeo, mats.shellAluminum);
   j1Column.castShadow = true;
   j1Column.receiveShadow = true;
-  j1Column.rotation.z = -Math.PI / 2;
-  j1Column.position.set(0, dims.shoulderHeight, 0);
+  j1Column.position.set(0, dims.columnBotY, 0);
   j1Group.add(j1Column);
 
-  // Flush 4 mm seam seated against column +Z face (z ∈ [+0.100, +0.104])
-  const j2Seam = addCyl(j1Group, rJ2 - 0.001, gap, mats.seamDark, 64, false);
-  j2Seam.rotation.x = Math.PI / 2;
-  j2Seam.position.set(0, dims.shoulderHeight, rJ2 + gap * 0.5);
-
   // =========================================================================
-  // J2 GROUP — Tapered 1:1 square upper arm (200×200 → 160×160 mm) with flat 90° joint pads
+  // J2 GROUP — Single tapered 1:1 square link (200×200 → 160×160 mm)
   // =========================================================================
   const j2Group = new THREE.Group();
   j2Group.name = 'joint-j2';
   j2Group.position.set(0, dims.shoulderHeight, 0);
   j1Group.add(j2Group);
 
-  const j2Axis = buildAxisTriad(0.38, geometriesOut, extraMaterialsOut);
+  const j2Axis = buildAxisTriad(0.38, geometriesOut, sharedAxisMats);
   j2Group.add(j2Axis);
 
   const upperStadiumGeo = trackGeo(
@@ -388,7 +567,7 @@ export function buildIndustrialRobot(
       GEOMETRY_SPECS.upperArmLength,
       rJ2 + padMargin,
       rJ3 + padMargin,
-      56,
+      28,
     ),
   );
   const upperStadium = new THREE.Mesh(upperStadiumGeo, mats.shellAluminum);
@@ -397,20 +576,15 @@ export function buildIndustrialRobot(
   upperStadium.position.set(0, 0, armOffsetZ);
   j2Group.add(upperStadium);
 
-  // Flush 4 mm seam seated against flat J3 -Z mating pad (z ∈ [+0.120, +0.124])
-  const j3Seam = addCyl(j2Group, rJ3 - 0.001, gap, mats.seamDark, 64, false);
-  j3Seam.rotation.x = Math.PI / 2;
-  j3Seam.position.set(0, GEOMETRY_SPECS.upperArmLength, armOffsetZ - rJ3 - gap * 0.5);
-
   // =========================================================================
-  // J3 GROUP — Tapered 1:1 square forearm (160×160 → 120×120 mm) with flat 90° joint pads
+  // J3 GROUP — Tapered 1:1 square forearm with flat 90° joint pads
   // =========================================================================
   const j3Group = new THREE.Group();
   j3Group.name = 'joint-j3';
   j3Group.position.set(0, GEOMETRY_SPECS.upperArmLength, 0);
   j2Group.add(j3Group);
 
-  const j3Axis = buildAxisTriad(0.32, geometriesOut, extraMaterialsOut);
+  const j3Axis = buildAxisTriad(0.32, geometriesOut, sharedAxisMats);
   j3Group.add(j3Axis);
 
   const forearmStadiumGeo = trackGeo(
@@ -420,7 +594,7 @@ export function buildIndustrialRobot(
       GEOMETRY_SPECS.forearmLength,
       rJ3 + padMargin,
       rJ5 + padMargin,
-      56,
+      28,
     ),
   );
   const forearmStadium = new THREE.Mesh(forearmStadiumGeo, mats.shellAluminum);
@@ -430,113 +604,119 @@ export function buildIndustrialRobot(
   forearmStadium.position.set(0, 0, forearmOffsetZ);
   j3Group.add(forearmStadium);
 
-  // Flush 4 mm seam seated against flat J4 +Z mating pad (z ∈ [+0.100, +0.104])
-  const j4Seam = addCyl(j3Group, rJ5 - 0.001, gap, mats.seamDark, 64, false);
-  j4Seam.rotation.x = Math.PI / 2;
-  j4Seam.position.set(GEOMETRY_SPECS.forearmLength, 0, forearmOffsetZ + rJ5 + gap * 0.5);
-
   // =========================================================================
-  // J4 GROUP — Square bridge (120×120 mm) into J5 vertical cap (Ø120×120 mm)
+  // J4 GROUP — Bridge + L-step cross-bar closed to 0.50 mm clearance (Z = 0)
   // =========================================================================
   const j4Group = new THREE.Group();
   j4Group.name = 'joint-j4';
   j4Group.position.set(GEOMETRY_SPECS.forearmLength, 0, wristOffsetZ);
   j3Group.add(j4Group);
 
-  const j4Axis = buildAxisTriad(0.26, geometriesOut, extraMaterialsOut);
+  const j4Axis = buildAxisTriad(0.26, geometriesOut, sharedAxisMats);
   j4Group.add(j4Axis);
 
   const j4StadiumGeo = trackGeo(
-    createOneEndStadiumGeometry(rJ5 - 0.0002, d5x, foreDrumW - 0.0004, 48),
+    createOneEndStadiumGeometry(rJ5 - 0.0002, d5x, foreDrumW, 24),
   );
   const j4StadiumBridge = new THREE.Mesh(j4StadiumGeo, mats.shellAluminum);
   j4StadiumBridge.castShadow = true;
   j4StadiumBridge.receiveShadow = true;
   j4Group.add(j4StadiumBridge);
 
-  const j5FixedCap = addCyl(j4Group, rJ5, wristDrumW, mats.shellAluminum, 64);
-  j5FixedCap.position.set(d5x, 0, 0);
+  // Crisp L-step cross-bar at x = d5x (0.1205 m) — exact 0.50 mm gap to forearm nose (+0.060 m)
+  const stepLen = Math.abs(d5z);
+  const stepGeo = trackGeo(
+    applyUniformWorldUVs(new THREE.BoxGeometry(wristDrumW, wristDrumW - 0.0004, stepLen)),
+  );
+  const stepBar = new THREE.Mesh(stepGeo, mats.shellAluminum);
+  stepBar.position.set(d5x, 0, d5z * 0.5);
+  stepBar.castShadow = true;
+  stepBar.receiveShadow = true;
+  j4Group.add(stepBar);
 
-  const j5Seam = addCyl(j4Group, rJ5 - 0.002, gap, mats.seamDark, 64, false);
-  j5Seam.position.set(d5x, -wristDrumW * 0.5 - gap * 0.5, 0);
+  const j4OuterCap = addCyl(j4Group, rJ5, wristDrumW, mats.shellAluminum, 32);
+  j4OuterCap.position.set(d5x, 0, 0);
+
+  const j5FixedCap = addCyl(j4Group, rJ5, wristDrumW, mats.shellAluminum, 36);
+  j5FixedCap.position.set(d5x, 0, d5z);
 
   // =========================================================================
-  // J5 GROUP — Vertical drum (Ø116×116 mm) + Wrist A (70×70 square 90°) OR Wrist B (direct 90°)
+  // J5 GROUP — Rotating stadium block + adapter cylinder
   // =========================================================================
   const j5Group = new THREE.Group();
   j5Group.name = 'joint-j5';
-  j5Group.position.set(d5x, d5y, 0);
+  j5Group.position.set(d5x, d5y, d5z);
   j4Group.add(j5Group);
 
-  const j5Axis = buildAxisTriad(0.24, geometriesOut, extraMaterialsOut);
+  const j5Axis = buildAxisTriad(0.24, geometriesOut, sharedAxisMats);
   j5Group.add(j5Axis);
 
-  const j5DrumMesh = addCyl(j5Group, rJ5, wristDrumW, mats.shellAluminum, 64);
-  j5DrumMesh.position.set(0, 0, 0);
-
-  const flangeThickness = dims.flangeThickness; // 0.014 m thin steel disc
+  const flangeThickness = dims.flangeThickness;
   const flangeSeamX = dims.wristToFlange - flangeThickness - gap;
+  const j5CylStart = flangeSeamX - flangeThickness;
 
-  if (config.wristVariant === 'A') {
-    // Wrist A: clean 90° 70×70 mm square bar whose 4 corners inscribe inside Ø100 mm disc (zero chamfer)
-    const barSize = GEOMETRY_SPECS.wristBarSize;
-    const j5BarGeo = trackGeo(new THREE.BoxGeometry(flangeSeamX, barSize, barSize));
-    const j5Bar = new THREE.Mesh(j5BarGeo, mats.shellAluminum);
-    j5Bar.castShadow = true;
-    j5Bar.receiveShadow = true;
-    j5Bar.position.x = flangeSeamX * 0.5;
-    j5Group.add(j5Bar);
-  } else {
-    // Wrist B: flush Ø100 mm straight 90° seating pad into J6 steel disc (zero chamfer)
-    const bossStart = 0.026;
-    const bossLen = flangeSeamX - bossStart;
-    const j5Pad = addCyl(j5Group, rFlange, bossLen, mats.shellAluminum, 96);
-    j5Pad.rotation.z = -Math.PI / 2;
-    j5Pad.position.x = bossStart + bossLen * 0.5;
-  }
+  const j5StadiumGeo = trackGeo(
+    createOneEndStadiumGeometry(rJ5, j5CylStart, wristDrumW, 24),
+  );
+  const j5Stadium = new THREE.Mesh(j5StadiumGeo, mats.shellAluminum);
+  j5Stadium.castShadow = true;
+  j5Stadium.receiveShadow = true;
+  j5Stadium.rotation.x = Math.PI / 2;
+  j5Group.add(j5Stadium);
+
+  const j5AdapterCyl = addCyl(j5Group, rFlange, flangeThickness, mats.shellAluminum, 48);
+  j5AdapterCyl.rotation.z = -Math.PI / 2;
+  j5AdapterCyl.position.x = j5CylStart + flangeThickness * 0.5;
 
   // =========================================================================
-  // J6 GROUP — Crisp 4 mm seam + thin ISO 9409-1-100 steel disc (Ø100×14 mm) flush on cube
+  // J6 GROUP — 0.50 mm gap + anodized flange disc flush against screen back
   // =========================================================================
   const j6Group = new THREE.Group();
   j6Group.name = 'joint-j6';
   j5Group.add(j6Group);
 
-  const j6Seam = addCyl(
-    j6Group,
-    config.wristVariant === 'A' ? rFlange - 0.001 : rFlange - 0.002,
-    gap,
-    mats.seamDark,
-    96,
-    false,
-  );
-  j6Seam.rotation.z = -Math.PI / 2;
-  j6Seam.position.x = flangeSeamX + gap * 0.5;
-
   const flangeGroup = new THREE.Group();
   flangeGroup.position.x = dims.wristToFlange;
   j6Group.add(flangeGroup);
 
-  const flangeMesh = addCyl(flangeGroup, rFlange, flangeThickness, mats.flangeSteel, 96);
+  const flangeMesh = addCyl(
+    flangeGroup,
+    rFlange,
+    flangeThickness,
+    mats.shellAluminum,
+    48,
+    true,
+    true,
+    false,
+  );
   flangeMesh.rotation.z = -Math.PI / 2;
   flangeMesh.position.x = -flangeThickness * 0.5;
   flangeGroup.add(flangeMesh);
 
   // =========================================================================
-  // PAYLOAD CUBE — Clean matte graphite 40 × 40 × 40 cm (20 kg) block flush at 90°
+  // IMAX 70mm SCREEN (1.43:1 · 5.005 × 3.50 × 0.008 m) — Clean minimalist backing at Z = 0
   // =========================================================================
   const cubeGroup = new THREE.Group();
-  cubeGroup.name = 'payload-cube-20kg';
-  const s = GEOMETRY_SPECS.cubeSize;
-  cubeGroup.position.x = s * 0.5;
+  cubeGroup.name = 'payload-imax-screen';
+  const scT = dims.screenThickness;
+  const scH = dims.screenHeight;
+  const scW = dims.screenWidth;
+  cubeGroup.position.set(scT * 0.5, 0, 0);
 
-  const cubeGeo = trackGeo(new THREE.BoxGeometry(s, s, s));
-  const cubeMesh = new THREE.Mesh(cubeGeo, mats.payloadCube);
-  cubeMesh.castShadow = true;
-  cubeMesh.receiveShadow = true;
-  cubeGroup.add(cubeMesh);
+  const screenGeo = trackGeo(new THREE.BoxGeometry(scT, scH, scW));
+  const screenMesh = new THREE.Mesh(screenGeo, [
+    mats.screenFront,
+    mats.screenBack,
+    mats.screenEdge,
+    mats.screenEdge,
+    mats.screenEdge,
+    mats.screenEdge,
+  ]);
+  screenMesh.castShadow = true;
+  screenMesh.receiveShadow = true;
+  cubeGroup.add(screenMesh);
 
-  const tcpAxis = buildAxisTriad(0.34, geometriesOut, extraMaterialsOut);
+  const tcpAxis = buildAxisTriad(0.6, geometriesOut, sharedAxisMats);
   cubeGroup.add(tcpAxis);
 
   flangeGroup.add(cubeGroup);
@@ -570,7 +750,7 @@ export function buildIndustrialRobot(
     workspaceGroup.visible = visible;
   };
 
-  setAnglesDeg([0, 0, 0, 0, 0, 0]);
+  setAnglesDeg([...PRESET_POSES[0].anglesDeg] as JointAnglesDeg);
 
   return {
     root,

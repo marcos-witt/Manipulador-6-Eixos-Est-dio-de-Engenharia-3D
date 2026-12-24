@@ -15,9 +15,9 @@ import {
 import {
   ENGINEERING_FEASIBILITY_NOTES,
   GEOMETRY_SPECS,
+  getResolvedDimensions,
   JOINT_SPECS,
   PRESET_POSES,
-  WRIST_VARIANT_OPTIONS,
   type RobotDesignConfig,
 } from '../robotics/specs';
 import type { IKDragMode, RobotTelemetrySnapshot } from '../robotics/studioScene';
@@ -30,7 +30,6 @@ interface ControlDockProps {
   axesVisible: boolean;
   workspaceVisible: boolean;
   ikDragMode: IKDragMode;
-  onChangeDesignConfig: (config: RobotDesignConfig) => void;
   onChangeJoint: (index: number, deg: number) => void;
   onSelectPreset: (id: string, angles: [number, number, number, number, number, number]) => void;
   onToggleDemo: () => void;
@@ -46,7 +45,6 @@ export function ControlDock({
   axesVisible,
   workspaceVisible,
   ikDragMode,
-  onChangeDesignConfig,
   onChangeJoint,
   onSelectPreset,
   onToggleDemo,
@@ -57,6 +55,7 @@ export function ControlDock({
 }: ControlDockProps) {
   const [collapsed, setCollapsed] = useState(false);
   const [tab, setTab] = useState<DockTab>('axes');
+  const dims = getResolvedDimensions(designConfig);
 
   const tabs: Array<{ id: DockTab; label: string }> = [
     { id: 'axes', label: 'Eixos' },
@@ -177,46 +176,28 @@ export function ControlDock({
             </div>
           </div>
 
-          {/* Selected 80 cm chamfered base info + Live Punho A/B comparison */}
+          {/* Final configuration geometry summary */}
           <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-1.5 border-b border-[#14171c]/8 bg-[#f8f9fb]">
             <div className="flex items-center gap-2 text-[11px] text-[#14171c]/70">
-              <span className="font-medium text-[#14171c]/55 whitespace-nowrap">Base:</span>
+              <span className="font-medium text-[#14171c]/55 whitespace-nowrap">Configuração:</span>
               <span className="font-medium text-[#14171c] whitespace-nowrap">
-                80 cm · 200×200 (90°)
+                Base 2× Ø{Math.round(dims.baseRadius * 2000)}×{Math.round(dims.baseThickness * 1000)}
+                {' · '}
+                {Math.round(dims.columnBaseRadius * 2000)}→{Math.round(dims.columnRadius * 2000)} mm
+                {' · '}
+                Degrau J4 (0,50 mm)
+                {' · '}
+                PCD Ø{Math.round(dims.anchorPCD * 1000)}
               </span>
             </div>
 
-            <div className="flex items-center gap-2">
-              <span className="text-[11px] font-medium text-[#14171c]/60 whitespace-nowrap">
-                Punho:
+            <div className="flex items-center gap-2 text-[11px] text-[#14171c]/70">
+              <span className="font-medium text-[#14171c]/55 whitespace-nowrap">Tela:</span>
+              <span className="font-medium text-[#14171c] whitespace-nowrap">
+                {dims.screenWidth.toFixed(3).replace('.', ',')} × {dims.screenHeight.toFixed(2).replace('.', ',')} m (8 mm)
+                {' · '}
+                Z={telemetry.cubePos.z.toFixed(3).replace('.', ',')} m
               </span>
-              <div
-                className="inline-flex items-center gap-0.5 p-0.5 rounded-lg bg-[#e5e8ee]"
-                role="group"
-                aria-label="Selecionar modelo do punho"
-              >
-                {WRIST_VARIANT_OPTIONS.map((opt) => {
-                  const active = designConfig.wristVariant === opt.id;
-                  return (
-                    <button
-                      key={opt.id}
-                      type="button"
-                      aria-pressed={active}
-                      title={opt.summary}
-                      onClick={() =>
-                        onChangeDesignConfig({ ...designConfig, wristVariant: opt.id })
-                      }
-                      className={`px-2.5 py-1 text-[11px] font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
-                        active
-                          ? 'bg-[#14171c] text-white shadow-xs'
-                          : 'text-[#14171c]/70 hover:text-[#14171c]'
-                      }`}
-                    >
-                      {opt.shortLabel}
-                    </button>
-                  );
-                })}
-              </div>
             </div>
           </div>
 
@@ -226,12 +207,14 @@ export function ControlDock({
               <span>
                 {collision.hasCollision
                   ? `Proteção ativa: ${collision.description}`
-                  : 'Singularidade de punho (J5 ≈ 0°): J4 estabilizado automaticamente'}
+                  : 'Singularidade de punho (J5 ≈ ±90°): J4 e J6 alinhados e estabilizados'}
               </span>
             </div>
           )}
 
           <div className="px-4 py-3">
+
+
             {tab === 'axes' && (
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-x-5 gap-y-2.5">
                 {JOINT_SPECS.map((spec, idx) => {
@@ -310,7 +293,7 @@ export function ControlDock({
                 <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-[#14171c]/8">
                   <div className="flex items-center gap-1.5 flex-wrap">
                     <span className="text-[11px] font-medium text-[#14171c]/55 mr-1 whitespace-nowrap">
-                      Arrastar cubo (IK):
+                      Arrastar tela (IK):
                     </span>
                     <button
                       type="button"
@@ -367,7 +350,7 @@ export function ControlDock({
                     <div className="font-mono-tabular font-semibold text-[#14171c]">
                       {stability.totalMassKg.toFixed(1)} kg
                       <span className="font-normal text-[#14171c]/50 ml-1">
-                        (carga {GEOMETRY_SPECS.cubeMass} kg)
+                        (tela {GEOMETRY_SPECS.screenMass} kg)
                       </span>
                     </div>
                   </div>
@@ -400,7 +383,7 @@ export function ControlDock({
                         ? '> 20'
                         : stability.anchoredSafetyFactor.toFixed(2)}
                       <span className="text-[10px] font-normal">
-                        (8× M16 · PCD Ø{Math.round(GEOMETRY_SPECS.anchorPCD * 1000)})
+                        (8× M16 · PCD Ø{Math.round(dims.anchorPCD * 1000)})
                       </span>
                     </div>
                   </div>

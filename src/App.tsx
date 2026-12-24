@@ -13,10 +13,17 @@ import {
   computeJointDynamicsAndStability,
   checkCollisions,
 } from './robotics/kinematics';
-import { DEFAULT_DESIGN_CONFIG, type RobotDesignConfig } from './robotics/specs';
+import {
+  DEFAULT_DESIGN_CONFIG,
+  getResolvedDimensions,
+  PRESET_POSES,
+  type RobotDesignConfig,
+} from './robotics/specs';
 
 function createInitialTelemetry(config: RobotDesignConfig = DEFAULT_DESIGN_CONFIG): RobotTelemetrySnapshot {
-  const initialAngles: [number, number, number, number, number, number] = [0, 0, 0, 0, 0, 0];
+  const initialAngles: [number, number, number, number, number, number] = [
+    ...PRESET_POSES[0].anglesDeg,
+  ] as [number, number, number, number, number, number];
   const fk = computeFK(initialAngles, config);
   const { joints, stability } = computeJointDynamicsAndStability(
     initialAngles,
@@ -53,13 +60,14 @@ export default function App() {
   const mountRef = useRef<HTMLDivElement | null>(null);
   const sceneRef = useRef<StudioSceneHandle | null>(null);
 
-  const [designConfig, setDesignConfig] = useState<RobotDesignConfig>(DEFAULT_DESIGN_CONFIG);
+  const designConfig = DEFAULT_DESIGN_CONFIG;
   const [telemetry, setTelemetry] = useState<RobotTelemetrySnapshot>(() =>
     createInitialTelemetry(DEFAULT_DESIGN_CONFIG),
   );
   const [axesVisible, setAxesVisible] = useState(false);
   const [workspaceVisible, setWorkspaceVisible] = useState(false);
   const [ikDragMode, setIKDragMode] = useState<IKDragMode>('off');
+  const dims = getResolvedDimensions(designConfig);
 
   useEffect(() => {
     const el = mountRef.current;
@@ -77,11 +85,6 @@ export default function App() {
       sceneRef.current = null;
     };
   }, []);
-
-  const handleChangeDesignConfig = (next: RobotDesignConfig) => {
-    setDesignConfig(next);
-    sceneRef.current?.setDesignConfig(next);
-  };
 
   const handleChangeJoint = (index: number, deg: number) => {
     sceneRef.current?.setTargetAngle(index, deg);
@@ -126,7 +129,6 @@ export default function App() {
       data-state={telemetry.demoPlaying ? 'animating' : 'ready'}
       data-active-preset={telemetry.activePreset ?? 'custom'}
       data-base-variant={designConfig.baseVariant}
-      data-wrist-variant={designConfig.wristVariant}
     >
       <div ref={mountRef} className="absolute inset-0 w-full h-full" />
 
@@ -136,11 +138,13 @@ export default function App() {
             Manipulador 6 Eixos
           </h1>
           <p className="mt-0.5 text-[11.5px] text-[#14171c]/60 font-mono-tabular">
-            Base 80 cm (200×200 · 90°)
+            Base {(dims.shoulderHeight * 100).toFixed(2).replace('.', ',')} cm (2× Ø{Math.round(dims.baseRadius * 2000)}×{Math.round(dims.baseThickness * 1000)})
             <span className="mx-1.5 text-[#14171c]/28">·</span>
-            Punho {designConfig.wristVariant} ({designConfig.wristVariant === 'A' ? 'barra reta' : 'direto'})
+            Degrau J4 (Z = 0)
             <span className="mx-1.5 text-[#14171c]/28">·</span>
-            carga 20 kg
+            Tela {dims.screenWidth.toFixed(3).replace('.', ',')}×{dims.screenHeight.toFixed(2).replace('.', ',')} m
+            <span className="mx-1.5 text-[#14171c]/28">·</span>
+            {dims.screenMassKg} kg
             <span className="mx-1.5 text-[#14171c]/28">·</span>
             FS {telemetry.stability.anchoredSafetyFactor > 20 ? '> 20' : telemetry.stability.anchoredSafetyFactor.toFixed(1)}
           </p>
@@ -163,7 +167,6 @@ export default function App() {
         axesVisible={axesVisible}
         workspaceVisible={workspaceVisible}
         ikDragMode={ikDragMode}
-        onChangeDesignConfig={handleChangeDesignConfig}
         onChangeJoint={handleChangeJoint}
         onSelectPreset={handleSelectPreset}
         onToggleDemo={handleToggleDemo}

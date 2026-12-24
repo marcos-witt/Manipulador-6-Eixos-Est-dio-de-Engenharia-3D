@@ -2,9 +2,9 @@ import * as THREE from 'three';
 
 export interface RobotMaterialLibrary {
   shellAluminum: THREE.MeshPhysicalMaterial;
-  seamDark: THREE.MeshStandardMaterial;
-  flangeSteel: THREE.MeshPhysicalMaterial;
-  payloadCube: THREE.MeshStandardMaterial;
+  screenFront: THREE.MeshStandardMaterial;
+  screenBack: THREE.MeshStandardMaterial;
+  screenEdge: THREE.MeshStandardMaterial;
   floorMaterial: THREE.MeshStandardMaterial;
   contactShadowMaterial: THREE.MeshBasicMaterial;
   workspaceMaterial: THREE.MeshPhysicalMaterial;
@@ -43,8 +43,8 @@ function createAnodizedAluminumTextures(maxAnisotropy: number) {
 
   for (let i = 0; i < size * size; i++) {
     const grain = (rand() + rand()) * 0.5;
-    const bVal = Math.round(124 + (grain - 0.5) * 20);
-    const rVal = Math.round(74 + (grain - 0.5) * 18); // satin ~0.29 roughness
+    const bVal = Math.round(128 + (grain - 0.5) * 14);
+    const rVal = Math.round(86 + (grain - 0.5) * 12); // direct satin ~0.34 roughness (material.roughness = 1.0)
 
     const idx = i * 4;
     bImg.data[idx] = bVal;
@@ -62,72 +62,171 @@ function createAnodizedAluminumTextures(maxAnisotropy: number) {
 
   const bumpMap = new THREE.CanvasTexture(bumpCanvas);
   bumpMap.wrapS = bumpMap.wrapT = THREE.RepeatWrapping;
-  bumpMap.repeat.set(4, 4);
+  bumpMap.repeat.set(1, 1);
   bumpMap.anisotropy = maxAnisotropy;
 
   const roughnessMap = new THREE.CanvasTexture(roughCanvas);
   roughnessMap.wrapS = roughnessMap.wrapT = THREE.RepeatWrapping;
-  roughnessMap.repeat.set(4, 4);
+  roughnessMap.repeat.set(1, 1);
   roughnessMap.anisotropy = maxAnisotropy;
 
   return { bumpMap, roughnessMap };
 }
 
-function createPayloadCubeTexture(maxAnisotropy: number) {
-  const size = 512;
+function createScreenFrontTexture(maxAnisotropy: number) {
+  // Exact 1.43:1 pixel aspect ratio (1430 × 1000) so text and reticles never stretch
+  const w = 1430;
+  const h = 1000;
   const canvas = document.createElement('canvas');
-  canvas.width = size;
-  canvas.height = size;
+  canvas.width = w;
+  canvas.height = h;
   const ctx = canvas.getContext('2d')!;
 
-  // Clean matte graphite anodized block
-  ctx.fillStyle = '#20242c';
-  ctx.fillRect(0, 0, size, size);
+  // Matte cinema screen canvas
+  const bg = ctx.createRadialGradient(w * 0.5, h * 0.5, h * 0.1, w * 0.5, h * 0.5, w * 0.65);
+  bg.addColorStop(0, '#181c24');
+  bg.addColorStop(1, '#0e1116');
+  ctx.fillStyle = bg;
+  ctx.fillRect(0, 0, w, h);
 
-  // Hairline inset frame
-  ctx.strokeStyle = 'rgba(255, 255, 255, 0.09)';
+  // Outer machined bezel margin (dark hairline frame)
+  const bezel = 26;
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.16)';
   ctx.lineWidth = 2;
-  ctx.strokeRect(32, 32, size - 64, size - 64);
+  ctx.strokeRect(bezel, bezel, w - bezel * 2, h - bezel * 2);
 
-  // Minimal precision center-of-mass reticle
-  const c = size / 2;
-  ctx.strokeStyle = 'rgba(255, 255, 255, 0.28)';
+  // Rule-of-thirds subtle calibration grid
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.05)';
+  ctx.lineWidth = 1.5;
+  for (const frac of [1 / 3, 2 / 3]) {
+    ctx.beginPath();
+    ctx.moveTo(w * frac, bezel);
+    ctx.lineTo(w * frac, h - bezel);
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.moveTo(bezel, h * frac);
+    ctx.lineTo(w - bezel, h * frac);
+    ctx.stroke();
+  }
+
+  // Corner L-ticks (film aperture marks)
+  const pad = 54;
+  const tick = 38;
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.34)';
+  ctx.lineWidth = 2.5;
+  const corners: Array<[number, number, number, number]> = [
+    [pad, pad, 1, 1],
+    [w - pad, pad, -1, 1],
+    [pad, h - pad, 1, -1],
+    [w - pad, h - pad, -1, -1],
+  ];
+  for (const [cx, cy, dx, dy] of corners) {
+    ctx.beginPath();
+    ctx.moveTo(cx + dx * tick, cy);
+    ctx.lineTo(cx, cy);
+    ctx.lineTo(cx, cy + dy * tick);
+    ctx.stroke();
+  }
+
+  // Delicate center optical reticle
+  const cx = w * 0.5;
+  const cy = h * 0.5;
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.22)';
   ctx.lineWidth = 2;
   ctx.beginPath();
-  ctx.arc(c, c, 28, 0, Math.PI * 2);
+  ctx.arc(cx, cy, 42, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.moveTo(cx - 68, cy);
+  ctx.lineTo(cx - 16, cy);
+  ctx.moveTo(cx + 16, cy);
+  ctx.lineTo(cx + 68, cy);
+  ctx.moveTo(cx, cy - 68);
+  ctx.lineTo(cx, cy - 16);
+  ctx.moveTo(cx, cy + 16);
+  ctx.lineTo(cx, cy + 68);
   ctx.stroke();
 
-  ctx.beginPath();
-  ctx.moveTo(c - 48, c);
-  ctx.lineTo(c - 10, c);
-  ctx.moveTo(c + 10, c);
-  ctx.lineTo(c + 48, c);
-  ctx.moveTo(c, c - 48);
-  ctx.lineTo(c, c - 10);
-  ctx.moveTo(c, c + 10);
-  ctx.lineTo(c, c + 48);
-  ctx.stroke();
-
-  ctx.fillStyle = 'rgba(255, 255, 255, 0.24)';
-  ctx.beginPath();
-  ctx.moveTo(c, c);
-  ctx.arc(c, c, 18, 0, Math.PI * 0.5);
-  ctx.closePath();
-  ctx.fill();
-  ctx.beginPath();
-  ctx.moveTo(c, c);
-  ctx.arc(c, c, 18, Math.PI, Math.PI * 1.5);
-  ctx.closePath();
-  ctx.fill();
-
-  ctx.fillStyle = 'rgba(255, 255, 255, 0.62)';
-  ctx.font = '600 24px "IBM Plex Mono", monospace';
+  // Crisp understated cinema specification typography
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.72)';
+  ctx.font = '600 44px "IBM Plex Mono", monospace';
   ctx.textAlign = 'center';
-  ctx.fillText('20 kg', c, size - 68);
+  ctx.fillText('IMAX 70mm · 1,43 : 1', cx, cy + 106);
 
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.42)';
+  ctx.font = '500 26px "IBM Plex Mono", monospace';
+  ctx.fillText('5,005 × 3,500 m  ·  17,52 m²  ·  20 kg', cx, cy + 150);
+
+  // Dimension ticks along top & left edges
   ctx.fillStyle = 'rgba(255, 255, 255, 0.34)';
-  ctx.font = '500 16px "IBM Plex Mono", monospace';
-  ctx.fillText('400 mm', c, size - 44);
+  ctx.font = '500 22px "IBM Plex Mono", monospace';
+  ctx.fillText('5,005 m', cx, bezel + 36);
+  ctx.save();
+  ctx.translate(bezel + 36, cy);
+  ctx.rotate(-Math.PI / 2);
+  ctx.fillText('3,500 m', 0, 0);
+  ctx.restore();
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = maxAnisotropy;
+  return tex;
+}
+
+function createScreenBackTexture(maxAnisotropy: number) {
+  const w = 1430;
+  const h = 1000;
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d')!;
+
+  ctx.fillStyle = '#1f232b';
+  ctx.fillRect(0, 0, w, h);
+
+  // Structural stiffening rib grid on rear backing plate
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.065)';
+  ctx.lineWidth = 3;
+  for (let i = 1; i < 6; i++) {
+    const x = (w / 6) * i;
+    ctx.beginPath();
+    ctx.moveTo(x, 28);
+    ctx.lineTo(x, h - 28);
+    ctx.stroke();
+  }
+  for (let j = 1; j < 4; j++) {
+    const y = (h / 4) * j;
+    ctx.beginPath();
+    ctx.moveTo(28, y);
+    ctx.lineTo(w - 28, y);
+    ctx.stroke();
+  }
+
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.14)';
+  ctx.lineWidth = 3;
+  ctx.strokeRect(28, 28, w - 56, h - 56);
+
+  // Center mounting hub ring corresponding to J6 Ø170 mm flange
+  const cx = w * 0.5;
+  const cy = h * 0.5;
+  const hubPx = (0.17 / 3.5) * h; // exact scale Ø170 mm
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.25)';
+  ctx.lineWidth = 3;
+  ctx.beginPath();
+  ctx.arc(cx, cy, hubPx * 1.4, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.arc(cx, cy, hubPx * 0.5, 0, Math.PI * 2);
+  ctx.stroke();
+
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.45)';
+  ctx.font = '600 22px "IBM Plex Mono", monospace';
+  ctx.textAlign = 'center';
+  ctx.fillText('FIXAÇÃO CENTRAL J6 · Ø170 mm', cx, cy + hubPx * 2.1);
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.28)';
+  ctx.font = '500 20px "IBM Plex Mono", monospace';
+  ctx.fillText('5,005 × 3,50 m · IMAX 1,43:1 · 20 kg', cx, h - 52);
 
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
@@ -228,44 +327,43 @@ function createContactShadowTexture() {
 
 export function createRobotMaterials(maxAnisotropy: number): RobotMaterialLibrary {
   const anodized = createAnodizedAluminumTextures(maxAnisotropy);
-  const cubeTex = createPayloadCubeTexture(maxAnisotropy);
+  const screenFrontTex = createScreenFrontTexture(maxAnisotropy);
+  const screenBackTex = createScreenBackTexture(maxAnisotropy);
   const floorTex = createStudioFloorTexture(maxAnisotropy);
   const shadowTex = createContactShadowTexture();
 
-  // Signature Apple-style satin anodized silver aluminum
+  // Unified satin anodized silver aluminum — identical micro-grain across every link & drum
+  // roughness=1.0 so roughnessMap (~0.34) controls the exact physical roughness without double-multiplying
   const shellAluminum = new THREE.MeshPhysicalMaterial({
-    color: 0xd4d8de,
-    metalness: 0.78,
-    roughness: 0.28,
+    color: 0xd6dae0,
+    metalness: 0.72,
+    roughness: 1.0,
     bumpMap: anodized.bumpMap,
-    bumpScale: 0.0007,
+    bumpScale: 0.00028,
     roughnessMap: anodized.roughnessMap,
-    clearcoat: 0.14,
-    clearcoatRoughness: 0.44,
-    envMapIntensity: 1.15,
+    clearcoat: 0.06,
+    clearcoatRoughness: 0.48,
+    envMapIntensity: 1.05,
   });
 
-  // Ultra-fine dark recessed seam gap between flush cylindrical modules
-  const seamDark = new THREE.MeshStandardMaterial({
-    color: 0x20242b,
-    metalness: 0.42,
-    roughness: 0.44,
-  });
-
-  // Machined stainless steel flange
-  const flangeSteel = new THREE.MeshPhysicalMaterial({
-    color: 0xc2c8d1,
-    metalness: 0.94,
-    roughness: 0.19,
-    clearcoat: 0.08,
-    envMapIntensity: 1.25,
-  });
-
-  const payloadCube = new THREE.MeshStandardMaterial({
+  const screenFront = new THREE.MeshStandardMaterial({
     color: 0xffffff,
-    map: cubeTex,
-    metalness: 0.34,
-    roughness: 0.52,
+    map: screenFrontTex,
+    metalness: 0.08,
+    roughness: 0.78,
+  });
+
+  const screenBack = new THREE.MeshStandardMaterial({
+    color: 0xffffff,
+    map: screenBackTex,
+    metalness: 0.38,
+    roughness: 0.5,
+  });
+
+  const screenEdge = new THREE.MeshStandardMaterial({
+    color: 0x181c22,
+    metalness: 0.48,
+    roughness: 0.4,
   });
 
   const floorMaterial = new THREE.MeshStandardMaterial({
@@ -298,12 +396,19 @@ export function createRobotMaterials(maxAnisotropy: number): RobotMaterialLibrar
     opacity: 0.3,
   });
 
-  const textures = [anodized.bumpMap, anodized.roughnessMap, cubeTex, floorTex, shadowTex];
+  const textures = [
+    anodized.bumpMap,
+    anodized.roughnessMap,
+    screenFrontTex,
+    screenBackTex,
+    floorTex,
+    shadowTex,
+  ];
   const materials: THREE.Material[] = [
     shellAluminum,
-    seamDark,
-    flangeSteel,
-    payloadCube,
+    screenFront,
+    screenBack,
+    screenEdge,
     floorMaterial,
     contactShadowMaterial,
     workspaceMaterial,
@@ -312,9 +417,9 @@ export function createRobotMaterials(maxAnisotropy: number): RobotMaterialLibrar
 
   return {
     shellAluminum,
-    seamDark,
-    flangeSteel,
-    payloadCube,
+    screenFront,
+    screenBack,
+    screenEdge,
     floorMaterial,
     contactShadowMaterial,
     workspaceMaterial,

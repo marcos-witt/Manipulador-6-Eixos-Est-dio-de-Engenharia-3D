@@ -20,6 +20,7 @@ import {
 import {
   DEFAULT_DESIGN_CONFIG,
   DEMO_WAYPOINTS,
+  PRESET_POSES,
   type JointAnglesDeg,
   type RobotDesignConfig,
 } from './specs';
@@ -108,7 +109,7 @@ export function createStudioScene(
   const scene = new THREE.Scene();
   const bgColor = new THREE.Color(0xdce0e7);
   scene.background = bgColor;
-  scene.fog = new THREE.Fog(0xdce0e7, 11.5, 26);
+  scene.fog = new THREE.Fog(0xdce0e7, 18, 42);
 
   const pmrem = new THREE.PMREMGenerator(renderer);
   const envRT = pmrem.fromScene(new RoomEnvironment(), 0.04);
@@ -116,9 +117,9 @@ export function createStudioScene(
   scene.environmentIntensity = 0.85;
   pmrem.dispose();
 
-  const camera = new THREE.PerspectiveCamera(35, width / height, 0.1, 60);
-  const defaultCamPos = new THREE.Vector3(4.35, 2.75, 5.75);
-  const defaultCamTarget = new THREE.Vector3(0.42, 1.05, 0.0);
+  const camera = new THREE.PerspectiveCamera(36, width / height, 0.1, 90);
+  const defaultCamPos = new THREE.Vector3(7.4, 3.2, 8.6);
+  const defaultCamTarget = new THREE.Vector3(0.55, 1.95, 0.1);
   camera.position.copy(defaultCamPos);
 
   const orbit = new OrbitControls(camera, renderer.domElement);
@@ -126,25 +127,25 @@ export function createStudioScene(
   orbit.enableDamping = !isSoftwareGl;
   orbit.dampingFactor = 0.06;
   orbit.maxPolarAngle = Math.PI * 0.492;
-  orbit.minDistance = 1.35;
-  orbit.maxDistance = 13.0;
+  orbit.minDistance = 1.6;
+  orbit.maxDistance = 24.0;
   orbit.update();
 
   // Balanced warm/cool 3-point studio lighting rig
   const hemi = new THREE.HemisphereLight(0xf1f5fc, 0xb8bec8, 0.66);
-  hemi.position.set(0, 10, 0);
+  hemi.position.set(0, 12, 0);
   scene.add(hemi);
 
   const keyLight = new THREE.DirectionalLight(0xfff1dc, 2.15);
-  keyLight.position.set(4.5, 6.8, 4.2);
+  keyLight.position.set(5.8, 8.2, 5.2);
   keyLight.castShadow = !isSoftwareGl;
   keyLight.shadow.mapSize.set(2048, 2048);
   keyLight.shadow.camera.near = 1;
-  keyLight.shadow.camera.far = 18;
-  keyLight.shadow.camera.left = -3.6;
-  keyLight.shadow.camera.right = 3.6;
-  keyLight.shadow.camera.top = 4.0;
-  keyLight.shadow.camera.bottom = -2.0;
+  keyLight.shadow.camera.far = 26;
+  keyLight.shadow.camera.left = -6.0;
+  keyLight.shadow.camera.right = 6.0;
+  keyLight.shadow.camera.top = 6.2;
+  keyLight.shadow.camera.bottom = -1.8;
   keyLight.shadow.bias = -0.0004;
   keyLight.shadow.normalBias = 0.025;
   scene.add(keyLight);
@@ -173,11 +174,11 @@ export function createStudioScene(
   floorMesh.receiveShadow = true;
   scene.add(floorMesh);
 
-  const outerFloorGeo = new THREE.CircleGeometry(28, 64);
+  const outerFloorGeo = new THREE.CircleGeometry(46, 64);
   const outerFloorMat = new THREE.MeshStandardMaterial({
-    color: 0xd4d9e1,
+    color: 0xcfd4dc,
     metalness: 0.02,
-    roughness: 0.9,
+    roughness: 0.84,
   });
   const outerFloor = new THREE.Mesh(outerFloorGeo, outerFloorMat);
   outerFloor.rotation.x = -Math.PI / 2;
@@ -185,8 +186,8 @@ export function createStudioScene(
   outerFloor.receiveShadow = true;
   scene.add(outerFloor);
 
-  // Soft radial contact shadow grounded beneath Ø300 mm flat disc
-  const shadowGeo = new THREE.CircleGeometry(0.35, 48);
+  // Soft radial contact shadow grounded beneath Ø340 mm base cylinder
+  const shadowGeo = new THREE.CircleGeometry(0.31, 48);
   const contactShadow = new THREE.Mesh(shadowGeo, mats.contactShadowMaterial);
   contactShadow.rotation.x = -Math.PI / 2;
   contactShadow.position.y = 0.002;
@@ -222,12 +223,13 @@ export function createStudioScene(
   scene.add(transformControls.getHelper());
   transformControls.detach();
 
+  const restPose: JointAnglesDeg = [...PRESET_POSES[0].anglesDeg] as JointAnglesDeg;
   let motion: AxisMotionState = {
-    currentDeg: [0, 0, 0, 0, 0, 0],
+    currentDeg: [...restPose] as JointAnglesDeg,
     velocityDeg: [0, 0, 0, 0, 0, 0],
     accelDeg: [0, 0, 0, 0, 0, 0],
   };
-  let targetDeg: JointAnglesDeg = [0, 0, 0, 0, 0, 0];
+  let targetDeg: JointAnglesDeg = [...restPose] as JointAnglesDeg;
   let demoPlaying = false;
   let demoWaypointIdx = 1;
   let demoHoldTimer = 0;
@@ -445,8 +447,8 @@ export function createStudioScene(
 
   transformControls.addEventListener('objectChange', () => {
     if (!isDraggingGizmo || ikDragMode === 'off') return;
-    if (ikTargetProxy.position.y < 0.21) {
-      ikTargetProxy.position.y = 0.21;
+    if (ikTargetProxy.position.y < 0.06) {
+      ikTargetProxy.position.y = 0.06;
     }
     _mat4A.makeRotationFromQuaternion(ikTargetProxy.quaternion);
     const e = _mat4A.elements;
@@ -556,10 +558,7 @@ export function createStudioScene(
       requestRender();
     },
     setDesignConfig: (nextConfig: RobotDesignConfig) => {
-      if (
-        nextConfig.baseVariant === designConfig.baseVariant &&
-        nextConfig.wristVariant === designConfig.wristVariant
-      ) {
+      if (nextConfig.baseVariant === designConfig.baseVariant) {
         return;
       }
       designConfig = { ...nextConfig };
@@ -569,7 +568,7 @@ export function createStudioScene(
       robot.setAxesVisible(axesVisibleState);
       robot.setWorkspaceVisible(workspaceVisibleState);
       if (checkCollisions(motion.currentDeg, undefined, designConfig).hasCollision) {
-        const safe = applyCollisionGuard(motion.currentDeg, [0, 0, 0, 0, 0, 0]);
+        const safe = applyCollisionGuard(motion.currentDeg, [...PRESET_POSES[0].anglesDeg] as JointAnglesDeg);
         motion.currentDeg = safe;
         targetDeg = safe;
         motion.velocityDeg = [0, 0, 0, 0, 0, 0];
